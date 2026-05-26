@@ -2,6 +2,9 @@
 
 A benchmark for evaluating Vision Language Models (VLMs) on extracting numerical data from epidemic curve chart images.
 
+- **Dataset:** https://huggingface.co/datasets/tberkane/EpiCurveBench
+- **Paper:** arXiv link coming soon <!-- TODO: replace with https://arxiv.org/abs/XXXX.XXXXX once the preprint is live -->
+
 ## Overview
 
 EpiCurveBench measures how accurately VLMs can read epidemiological charts and extract tabular data. The benchmark includes:
@@ -14,12 +17,25 @@ EpiCurveBench measures how accurately VLMs can read epidemiological charts and e
 
 ```bash
 # Clone the repository
-git clone https://github.com/tberkane/EpiCurveBench-KDD.git
-cd EpiCurveBench-KDD
+git clone https://github.com/tberkane/EpiCurveBench.git
+cd EpiCurveBench
 
 # Install dependencies
 pip install -r requirements.txt
 ```
+
+## Data
+
+The benchmark images, ground-truth tables, and metadata are hosted on the Hugging Face Hub at
+[tberkane/EpiCurveBench](https://huggingface.co/datasets/tberkane/EpiCurveBench).
+Download them into `data/EpiCurveBench/` so the default paths below resolve:
+
+```bash
+pip install huggingface_hub
+hf download tberkane/EpiCurveBench --repo-type dataset --local-dir data/EpiCurveBench
+```
+
+This populates `data/EpiCurveBench/{images,tables,metadata.csv}`.
 
 ## Configuration
 
@@ -83,7 +99,7 @@ python evaluate.py --images 1-100
 | `--output-dir` | Directory with model predictions | `outputs/EpiCurveBench` |
 | `--gt-dir` | Directory with ground truth CSVs | `data/EpiCurveBench/tables` |
 | `--model` | Model(s) to evaluate | all |
-| `--metric` | Metric(s): `rms_f1`, `ecs` | `rms_f1` |
+| `--metric` | Metric(s): `rms_f1`, `ecs`, `scrm`, `dtw` | `rms_f1` |
 | `--images` | Image range (e.g., `1-100` or `1,5,10`) | all |
 | `--error-breakdown` | Show error category breakdown | False |
 | `--verbose` | Detailed debug output | False |
@@ -120,9 +136,18 @@ TSV files extracted by VLMs with time points and series values.
 
 Measures accuracy of extracted table datapoints using the Hungarian algorithm for optimal matching between predicted and ground truth values. Combines text matching (ANLS) with numerical tolerance.
 
-### ECS (EpiCurve Similarity)
+### ECS (EpiCurveSimilarity)
 
-A domain-specific metric based on Dynamic Time Warping (DTW) with axis normalization. Handles misaligned series and missing datapoints, returning a score in [0, 1].
+A domain-specific metric based on Edit Distance with Real Penalty (ERP). ECS aligns
+predicted and ground-truth series via dynamic programming, tolerating local temporal
+shifts and gaps while penalizing them proportionally, and normalizes substitution
+penalties by each series' own y-axis range. Returns a score in [0, 1].
+
+### SCRM and DTW
+
+Additional comparison metrics available via `--metric`: **SCRM** (a chart-type-aware
+key-value metric) and **DTW** (Dynamic Time Warping). See the paper for how ECS compares
+against each.
 
 **Error Categories:**
 - `refusal`: Model refused to extract data
@@ -144,14 +169,30 @@ A domain-specific metric based on Dynamic Time Warping (DTW) with axis normaliza
 ## Project Structure
 
 ```
-EpiCurveBench-KDD/
+EpiCurveBench/
 ├── extract.py          # Data extraction using VLMs
 ├── evaluate.py         # Evaluation metrics and analysis
 ├── requirements.txt    # Python dependencies
 ├── data/
-│   └── EpiCurveBench/
+│   └── EpiCurveBench/  # Downloaded from Hugging Face (see "Data" above)
 │       ├── images/     # Epidemic curve chart images
 │       ├── tables/     # Ground truth CSV files
-│       └── metadata.csv # Optional image metadata
+│       └── metadata.csv # Image metadata
 └── outputs/            # Model predictions (generated)
 ```
+
+## Citation
+
+If you use EpiCurveBench, please cite:
+
+```bibtex
+@misc{berkane2026epicurvebench,
+  title         = {EpiCurveBench: Evaluating VLMs on Epidemic Curve Digitization},
+  author        = {Berkane, Thomas and Majumder, Maimuna S.},
+  year          = {2026},
+  eprint        = {XXXX.XXXXX},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL}
+}
+```
+<!-- TODO: fill in the arXiv eprint id once the preprint is live -->

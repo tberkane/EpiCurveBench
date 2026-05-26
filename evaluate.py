@@ -284,6 +284,280 @@ def ecs_distance(x, y, dist, window=None, verbose=False):
     return total_cost, total_path_len, error_analysis
 
 
+# ============================================================================
+# DTW (Dynamic Time Warping) — classic, no insertion/deletion (no gap penalty)
+# ============================================================================
+
+try:
+    from numba import njit
+
+    @njit(cache=True)
+    def _dtw_dp_jit(X, Y, band, theta, y_range):
+        """Numba-jitted DTW dynamic-programming loop with axis-normalized cost
+        and the same tolerance-clipping rule as ECS. Returns (cost, path_len)."""
+        m = X.shape[0]
+        n = Y.shape[0]
+        INF = 1e18
+        diff = m - n
+        if diff < 0:
+            diff = -diff
+        if band < diff:
+            band = diff
+        C = np.full((m + 1, n + 1), INF)
+        L = np.zeros((m + 1, n + 1), dtype=np.int64)
+        C[0, 0] = 0.0
+        for i in range(1, m + 1):
+            j_lo = i - band
+            if j_lo < 1:
+                j_lo = 1
+            j_hi = i + band
+            if j_hi > n:
+                j_hi = n
+            for j in range(j_lo, j_hi + 1):
+                ad = X[i - 1] - Y[j - 1]
+                if ad < 0:
+                    ad = -ad
+                d = ad / y_range
+                if d > 1.0:
+                    d = 1.0
+                if d > theta:
+                    d = 1.0
+                c_diag = C[i - 1, j - 1]
+                c_up = C[i - 1, j]
+                c_left = C[i, j - 1]
+                cm = c_diag
+                lm = L[i - 1, j - 1]
+                if c_up < cm:
+                    cm = c_up
+                    lm = L[i - 1, j]
+                if c_left < cm:
+                    cm = c_left
+                    lm = L[i, j - 1]
+                C[i, j] = cm + d
+                L[i, j] = lm + 1
+        return C[m, n], L[m, n]
+
+    _HAS_NUMBA = True
+except ImportError:
+    _HAS_NUMBA = False
+
+
+def dtw_distance(x, y, dist, window=None):
+    """
+    Classic DTW alignment: every step is a match. Vertical (i+1, j) and
+    horizontal (i, j+1) moves correspond to many-to-one matches of the same
+    point on one side, with cost dist(x_{i+1}, y_j) or dist(x_i, y_{j+1}).
+    There are no insertions or deletions and no gap penalty — every predicted
+    point must align to some ground-truth point and vice versa.
+
+    Args:
+        x: Target time series (m, d)
+        y: Prediction time series (n, d)
+        dist: Distance function(x_i, y_j) -> cost in [0, 1]
+        window: Optional Sakoe-Chiba band width
+
+    Returns:
+        (total_cost, path_length)
+    """
+    X = _as_2d_series(x)
+    Y = _as_2d_series(y)
+    m, n = len(X), len(Y)
+
+    if m == 0 or n == 0:
+        return float('inf'), 0
+
+    if window is not None:
+        if window < 0:
+            raise ValueError("window >= 0 or None")
+        if window < abs(m - n):
+            window = abs(m - n)
+    else:
+        window = max(m, n)
+
+    C = np.full((m + 1, n + 1), np.inf)
+    L = np.full((m + 1, n + 1), 0.0)
+    C[0, 0] = 0.0
+
+    for i in range(1, m + 1):
+        j_lo = max(1, i - window)
+        j_hi = min(n, i + window)
+        for j in range(j_lo, j_hi + 1):
+            d = dist(X[i - 1], Y[j - 1])
+            # candidates: diagonal, vertical (repeat y_{j-1}), horizontal (repeat x_{i-1})
+            cands = [
+                (C[i - 1, j - 1] + d, L[i - 1, j - 1] + 1),
+                (C[i - 1, j] + d, L[i - 1, j] + 1),
+                (C[i, j - 1] + d, L[i, j - 1] + 1),
+            ]
+            best = min(cands, key=lambda c: c[0])
+            C[i, j] = best[0]
+            L[i, j] = best[1]
+
+    return float(C[m, n]), float(L[m, n])
+
+
+def _dtw_score(series1, series2, series_max, series_min):
+    """
+    Calculate DTW-based similarity in [0, 1] using the same y-axis
+    normalization and tolerance threshold as ECS, but with no gap penalty.
+
+    Uses a Sakoe-Chiba band wide enough to accommodate the length difference
+    plus a slack of 50 (so any reasonable warp is reachable but the DP is
+    O(m * band) rather than O(m * n)).
+
+    Returns: score in [0, 1] (1.0 = identical after warping).
+    """
+    if not series1 or not series2:
+        return 0.0
+
+    s1 = np.asarray(series1, dtype=np.float64)
+    s2 = np.asarray(series2, dtype=np.float64)
+
+    y_range = series_max - series_min
+    if y_range <= 0:
+        return 0.0
+
+    band = max(50, abs(len(s1) - len(s2)) + 5)
+
+    if _HAS_NUMBA:
+        total_cost, path_length = _dtw_dp_jit(s1, s2, band, 0.01, float(y_range))
+    else:
+        def dist_func(a, b):
+            return _get_distance_axis_normalized(
+                float(a[0]) if hasattr(a, '__len__') else float(a),
+                float(b[0]) if hasattr(b, '__len__') else float(b),
+                series_max, series_min, theta=0.01,
+            )
+        total_cost, path_length = dtw_distance(s1, s2, dist=dist_func, window=band)
+
+    if path_length == 0:
+        return 0.0
+    return max(0.0, 1.0 - total_cost / path_length)
+
+
+def compute_dtw_for_pair(
+    pred_tsv: str,
+    gt_tsv: str,
+    axes_bounds: Dict[str, Tuple[float, float]],
+) -> float:
+    """Compute DTW-based similarity score in [0, 1] for a prediction/ground-truth pair.
+
+    Uses the same series-matching protocol as ECS (label similarity via ANLS),
+    same per-series y-axis normalization, but classic DTW alignment (no
+    insertion/deletion, no gap penalty).
+    """
+    pred_tables = [_parse_table(pred_tsv, transposed=t) for t in [False, True]]
+    gt_table = _parse_table(gt_tsv)
+
+    target_series = _extract_series_from_table(gt_table)
+    if not target_series:
+        return 0.0
+
+    best_score = 0.0
+    for pred_table in pred_tables:
+        pred_series = _extract_series_from_table(pred_table)
+        if not pred_series:
+            continue
+
+        matches = _match_series_by_label(target_series, pred_series)
+        if not matches:
+            continue
+
+        matched_scores = []
+        matched_target_labels = set()
+        for target_label, pred_label, label_similarity in matches:
+            if label_similarity <= 0:
+                continue
+            target_values = target_series[target_label]
+            pred_values = pred_series[pred_label]
+            if target_label not in axes_bounds:
+                raise ValueError(f"Missing axes bounds for series '{target_label}'")
+            series_min, series_max = axes_bounds[target_label]
+            dtw_sim = _dtw_score(target_values, pred_values, series_max, series_min)
+            matched_scores.append(dtw_sim)
+            matched_target_labels.add(target_label)
+
+        unmatched_count = len(target_series) - len(matched_target_labels)
+        all_scores = matched_scores + [0.0] * unmatched_count
+        if all_scores:
+            avg = sum(all_scores) / len(all_scores)
+            if avg > best_score:
+                best_score = avg
+
+    return best_score
+
+
+# ============================================================================
+# SCRM (Structured Chart Representation Metric) — RMS variant with
+# chart-type-aware numeric tolerance. Per StructChart (Xia et al. 2024,
+# arxiv:2309.11268), SCRM uses tolerance-aware matching of structured chart
+# representations; we instantiate it on the same key-value paradigm as RMS,
+# with tolerances differentiated by chart type.
+# ============================================================================
+
+# Chart-type-aware numeric tolerances. Bars give discrete read-offs of bar
+# heights and are typically reported precisely, hence the tighter tolerance;
+# line charts are read off by interpolation so a relaxed tolerance is used.
+SCRM_TOLERANCES = {
+    "bar": 0.05,
+    "line": 0.10,
+    "both": 0.10,
+    "default": 0.05,
+}
+
+
+def compute_scrm_for_pair(
+    pred_tsv: str,
+    gt_tsv: str,
+    chart_type: Optional[str] = None,
+    text_theta: float = 0.5,
+    max_rows: int = 500,
+) -> float:
+    """Compute SCRM F1 for a prediction/ground-truth pair.
+
+    SCRM = RMS-style precision/recall/F1 over (row_label, col_header) →
+    value cells, but with chart-type-aware numeric tolerance applied to value
+    comparisons. Text tolerance for label matching is kept at the standard
+    ANLS theta (0.5) following the StructChart paper.
+
+    Hungarian assignment on the cost matrix is O((max(n,m))^3 / min(n,m));
+    for the very-long-series tail in EpiCurveBench, this can be catastrophic.
+    We bound it by capping both prediction and ground-truth to ``max_rows``
+    rows, which preserves the head of each series and degrades fairly: an
+    over-extracting model still loses cells past the cap to surplus
+    predictions, and a long ground-truth series gets sub-sampled identically
+    for every model so the comparison stays apples-to-apples.
+    """
+    number_theta = SCRM_TOLERANCES.get(
+        (chart_type or "").strip().lower(), SCRM_TOLERANCES["default"]
+    )
+
+    pred_tables = [_parse_table(pred_tsv, transposed=t) for t in [False, True]]
+    gt_table = _parse_table(gt_tsv)
+
+    if max_rows is not None:
+        pred_tables = [
+            Table(title=t.title, headers=t.headers, rows=t.rows[:max_rows])
+            if len(t.rows) > max_rows else t
+            for t in pred_tables
+        ]
+        if len(gt_table.rows) > max_rows:
+            gt_table = Table(
+                title=gt_table.title,
+                headers=gt_table.headers,
+                rows=gt_table.rows[:max_rows],
+            )
+
+    best_f1 = 0.0
+    for pred_table in pred_tables:
+        _, _, f1 = _table_datapoints_precision_recall_f1(
+            gt_table, pred_table,
+            text_theta=text_theta, number_theta=number_theta,
+        )
+        best_f1 = max(best_f1, f1)
+    return best_f1
+
+
 def _ecs_score(
     series1,
     series2,
@@ -668,12 +942,20 @@ def compute_ecs_for_pair(
 
                 # Capture per-series data
                 if return_per_series_data:
+                    # Also compute DTW under the same y-axis normalization so we
+                    # can compare ECS vs. DTW downstream-correlation downstream.
+                    dtw_sim = _dtw_score(
+                        target_values, pred_values, series_max, series_min,
+                    )
                     per_series_data.append({
                         "target_label": target_label,
                         "pred_label": pred_label,
                         "ecs_score": ecs,
+                        "dtw_score": dtw_sim,
                         "gt_sum": sum(target_values),
                         "pred_sum": sum(pred_values),
+                        "gt_values": [float(v) for v in target_values],
+                        "pred_values": [float(v) for v in pred_values],
                     })
 
                 # Aggregate errors
@@ -807,11 +1089,18 @@ def load_ground_truth(
 
 
 def load_predictions(output_dir: Path, model: str) -> Dict[str, str]:
-    """Load model predictions."""
+    """Load model predictions.
+
+    Only files of the form ``{model}_{IMAGE_ID}.tsv`` are returned, where
+    IMAGE_ID is purely numeric. This avoids accidentally matching variant
+    directories like ``gemini_code_execution_*.tsv`` when loading ``gemini``.
+    """
     predictions = {}
     for tsv_file in output_dir.glob(f"{model}_*.tsv"):
-        # Extract image ID from filename (e.g., "claude_681.tsv" -> "681")
-        image_id = tsv_file.stem[len(model) + 1:]
+        suffix = tsv_file.stem[len(model) + 1:]
+        if not suffix.isdigit():
+            continue
+        image_id = suffix
         with open(tsv_file, "r", encoding="utf-8") as f:
             content = f.read()
         # Normalize and prepare
@@ -832,6 +1121,7 @@ def evaluate_model(
     verbose: bool = False,
     return_per_image: bool = False,
     return_per_series_data: bool = False,
+    metadata: Optional[Dict[str, Dict]] = None,
 ) -> Dict:
     """
     Evaluate a single model.
@@ -865,6 +1155,8 @@ def evaluate_model(
 
     f1_scores = []
     ecs_scores = []
+    dtw_scores = []
+    scrm_scores = []
     error_breakdowns = []  # Per-image error breakdowns
     per_image_scores = {}  # Per-image results for stratified analysis
     all_per_series_data = []  # Per-series data for downstream analysis
@@ -881,6 +1173,21 @@ def evaluate_model(
             f1 = compute_f1_for_pair(pred_tsv, gt_tsv)
             f1_scores.append(f1)
             image_scores["rms_f1"] = f1 * 100
+
+        if "scrm" in metrics:
+            chart_type = None
+            if metadata is not None:
+                m_row = metadata.get(image_id, {})
+                chart_type = m_row.get("chart_type")
+            scrm = compute_scrm_for_pair(pred_tsv, gt_tsv, chart_type=chart_type)
+            scrm_scores.append(scrm)
+            image_scores["scrm"] = scrm * 100
+
+        if "dtw" in metrics:
+            image_bounds = axes_bounds.get(image_id, {})
+            dtw_sim = compute_dtw_for_pair(pred_tsv, gt_tsv, image_bounds)
+            dtw_scores.append(dtw_sim)
+            image_scores["dtw"] = dtw_sim * 100
 
         if "ecs" in metrics:
             image_bounds = axes_bounds.get(image_id, {})
@@ -928,6 +1235,14 @@ def evaluate_model(
         result["std_f1"] = np.std(f1_scores) * 100
         result["min_f1"] = np.min(f1_scores) * 100
         result["max_f1"] = np.max(f1_scores) * 100
+
+    if "scrm" in metrics and scrm_scores:
+        result["mean_scrm"] = np.mean(scrm_scores) * 100
+        result["std_scrm"] = np.std(scrm_scores) * 100
+
+    if "dtw" in metrics and dtw_scores:
+        result["mean_dtw"] = np.mean(dtw_scores) * 100
+        result["std_dtw"] = np.std(dtw_scores) * 100
 
     if "ecs" in metrics and ecs_scores:
         result["mean_ecs"] = np.mean(ecs_scores) * 100
@@ -1005,7 +1320,7 @@ def main():
     parser.add_argument(
         "--metric",
         nargs="+",
-        choices=["rms_f1", "ecs"],
+        choices=["rms_f1", "ecs", "dtw", "scrm"],
         default=["rms_f1"],
         help="Metric(s) to compute (default: rms_f1)",
     )
@@ -1055,9 +1370,10 @@ def main():
     gt_tables, axes_bounds = load_ground_truth(args.gt_dir)
     print(f"Loaded {len(gt_tables)} ground truth tables")
 
-    # Load metadata for per-image results
+    # Load metadata for per-image results (and SCRM chart-type tolerance lookup)
     metadata = {}
-    if args.save_per_image:
+    needs_metadata = args.save_per_image or "scrm" in args.metric
+    if needs_metadata:
         metadata_path = args.gt_dir.parent / "metadata.csv"
         print(f"Loading metadata from {metadata_path}...")
         metadata = load_metadata(metadata_path)
@@ -1074,6 +1390,7 @@ def main():
             verbose=args.verbose,
             return_per_image=args.save_per_image,
             return_per_series_data=args.save_per_series,
+            metadata=metadata if metadata else None,
         )
 
         # Extract per-image scores before adding to results
@@ -1103,10 +1420,14 @@ def main():
     header = f"{'Model':<10} {'N':>6}"
     if "rms_f1" in args.metric:
         header += f" {'RMS_F1':>10} {'Std':>8}"
+    if "scrm" in args.metric:
+        header += f" {'SCRM':>10} {'Std':>8}"
+    if "dtw" in args.metric:
+        header += f" {'DTW':>10} {'Std':>8}"
     if "ecs" in args.metric:
         header += f" {'ECS':>10} {'Std':>8}"
     print(header)
-    print("-" * 80)
+    print("-" * 100)
 
     for r in results:
         if "error" in r:
@@ -1115,6 +1436,10 @@ def main():
             line = f"{r['model']:<10} {r['num_evaluated']:>6}"
             if "rms_f1" in args.metric:
                 line += f" {r.get('mean_f1', 0):>10.2f} {r.get('std_f1', 0):>8.2f}"
+            if "scrm" in args.metric:
+                line += f" {r.get('mean_scrm', 0):>10.2f} {r.get('std_scrm', 0):>8.2f}"
+            if "dtw" in args.metric:
+                line += f" {r.get('mean_dtw', 0):>10.2f} {r.get('std_dtw', 0):>8.2f}"
             if "ecs" in args.metric:
                 line += f" {r.get('mean_ecs', 0):>10.2f} {r.get('std_ecs', 0):>8.2f}"
             print(line)

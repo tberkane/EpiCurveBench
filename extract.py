@@ -355,6 +355,11 @@ def main():
         default=42,
         help="Random seed for subset selection",
     )
+    parser.add_argument(
+        "--ids",
+        type=str,
+        help="Specific image IDs to process (e.g., '566-634' or '1,2,3')",
+    )
 
     args = parser.parse_args()
 
@@ -373,8 +378,19 @@ def main():
     image_files = get_image_files(args.dataset)
     print(f"Found {len(image_files)} images in {args.dataset}")
 
+    # Filter by specific IDs if specified
+    if args.ids:
+        if '-' in args.ids and ',' not in args.ids:
+            # Range format: "566-634"
+            start, end = map(int, args.ids.split('-'))
+            target_ids = set(str(i) for i in range(start, end + 1))
+        else:
+            # Comma-separated format: "1,2,3"
+            target_ids = set(args.ids.split(','))
+        image_files = [f for f in image_files if f.stem in target_ids]
+        print(f"Filtered to {len(image_files)} images matching IDs: {args.ids}")
     # Select subset if specified
-    if not args.all and args.subset:
+    elif not args.all and args.subset:
         random.seed(args.seed)
         image_files = random.sample(image_files, min(args.subset, len(image_files)))
         print(f"Selected {len(image_files)} images (seed={args.seed})")
