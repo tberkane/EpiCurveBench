@@ -3,7 +3,7 @@
 A benchmark for evaluating Vision Language Models (VLMs) on extracting numerical data from epidemic curve chart images.
 
 - **Dataset:** https://huggingface.co/datasets/tberkane/EpiCurveBench
-- **Paper:** arXiv link coming soon <!-- TODO: replace with https://arxiv.org/abs/XXXX.XXXXX once the preprint is live -->
+- **Paper:** https://arxiv.org/pdf/2605.27195
 
 ## Overview
 
@@ -39,7 +39,7 @@ This populates `data/EpiCurveBench/{images,tables,metadata.csv}`.
 
 ## Configuration
 
-Create a `.env` file with your API keys:
+Create a `.env` file with your API keys, e.g.:
 
 ```bash
 OPENAI_API_KEY=your_openai_key
@@ -114,17 +114,18 @@ CSV files with the following structure:
 
 ```csv
 Time,Case Count,Death Count
-MIN,0,0
-MAX,1000,100
+
 Jan 1,10,1
 Jan 2,15,2
 ...
+MIN,0,0
+MAX,1000,100
 ```
 
 - First row: Column headers (time axis label, followed by series names)
-- `MIN` row: Minimum axis values for normalization
-- `MAX` row: Maximum axis values for normalization
 - Subsequent rows: Time points with corresponding values
+- Second-to-last row: Minimum axis values for normalization
+- Last row: Maximum axis values for normalization
 
 ### Model Predictions
 
@@ -134,7 +135,7 @@ TSV files extracted by VLMs with time points and series values.
 
 ### RMS_F1 (Table Datapoints F1)
 
-Measures accuracy of extracted table datapoints using the Hungarian algorithm for optimal matching between predicted and ground truth values. Combines text matching (ANLS) with numerical tolerance.
+Measures accuracy of extracted table datapoints using optimal matching between predicted and ground truth values. Combines text matching (ANLS) with numerical tolerance.
 
 ### ECS (EpiCurveSimilarity)
 
@@ -190,9 +191,8 @@ If you use EpiCurveBench, please cite:
   title         = {EpiCurveBench: Evaluating VLMs on Epidemic Curve Digitization},
   author        = {Berkane, Thomas and Majumder, Maimuna S.},
   year          = {2026},
-  eprint        = {XXXX.XXXXX},
+  eprint        = {2605.27195},
   archivePrefix = {arXiv},
   primaryClass  = {cs.CL}
 }
 ```
-<!-- TODO: fill in the arXiv eprint id once the preprint is live -->
